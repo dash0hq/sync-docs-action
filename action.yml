@@ -36,8 +36,8 @@ inputs:
     default: ".github/workflows/sync-docs/transformations.yaml"
   dry-run:
     description: >-
-      When "true", stop after applying the transformations (including the coverage check, when the
-      transformations file declares one): the target repository is not checked out, nothing is
+      When "true", stop after applying the transformations (including the coverage, asset, and
+      image link checks): the target repository is not checked out, nothing is
       copied, and no commit or pull request is created. Use this to detect docs drift early on
       non-release builds. Dry runs need none of the target-side inputs, so they also work in
       contexts where no token is available.

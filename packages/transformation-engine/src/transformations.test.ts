@@ -13,6 +13,7 @@ import {
 	compileRegex,
 	describeTransformation,
 	expandTemplate,
+	findUndeclaredImageLinks,
 	findUnmappedDocs,
 	generateNav,
 	parseConfig,
@@ -1382,5 +1383,151 @@ describe("findUnmappedDocs", () => {
 	it("treats a config without a coverage block as having no ignores", () => {
 		const cfg = { common: [], files: [fileEntry({ source: "docs/a.md" })] };
 		assert.deepEqual(findUnmappedDocs(["docs/a.md", "docs/b.md"], cfg), ["docs/b.md"]);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// parseConfig — assets block
+// ---------------------------------------------------------------------------
+
+describe("parseConfig: assets", () => {
+	const FILES =
+		"files:\n  - source: README.md\n    target: out.md\n    title: T\n    description: D\n";
+
+	it("parses asset entries, keeping a source that points outside the source root", () => {
+		const cfg = parseConfig(
+			FILES +
+				"assets:\n" +
+				"  - source: ../../assets/diagram.svg\n" +
+				"    target: pages/assets/diagram.svg\n" +
+				"  - source: docs/images\n" +
+				"    target: pages/images\n",
+		);
+		assert.deepEqual(cfg.assets, [
+			{ source: "../../assets/diagram.svg", target: "pages/assets/diagram.svg" },
+			{ source: "docs/images", target: "pages/images" },
+		]);
+	});
+
+	it("normalises the target", () => {
+		const cfg = parseConfig(
+			FILES + "assets:\n  - source: img.png\n    target: ./pages//a/../images/\n",
+		);
+		assert.deepEqual(cfg.assets, [{ source: "img.png", target: "pages/images" }]);
+	});
+
+	it("leaves assets undefined when the block is absent", () => {
+		assert.equal(parseConfig(FILES).assets, undefined);
+	});
+
+	it("rejects an empty or non-list assets block", () => {
+		assert.throws(() => parseConfig(FILES + "assets: []\n"), /'assets' .* non-empty list/);
+		assert.throws(
+			() => parseConfig(FILES + "assets:\n  source: a.png\n  target: a.png\n"),
+			/'assets' .* non-empty list/,
+		);
+	});
+
+	it("rejects a non-mapping asset entry", () => {
+		assert.throws(
+			() => parseConfig(FILES + "assets:\n  - a.png\n"),
+			/assets\[0\]: asset entry must be a mapping/,
+		);
+	});
+
+	it("rejects an entry without source or target", () => {
+		assert.throws(
+			() => parseConfig(FILES + "assets:\n  - target: a.png\n"),
+			/assets\[0\]\.source must be a non-empty string/,
+		);
+		assert.throws(
+			() => parseConfig(FILES + "assets:\n  - source: a.png\n"),
+			/assets\[0\]\.target must be a non-empty string/,
+		);
+	});
+
+	for (const target of ["/abs/a.png", "../a.png", "pages/../../a.png", ".", "pages/.."]) {
+		it(`rejects the target ${JSON.stringify(target)}, which is not below target-directory`, () => {
+			assert.throws(
+				() => parseConfig(FILES + `assets:\n  - source: a.png\n    target: "${target}"\n`),
+				/assets\[0\]\.target must be a relative path below target-directory/,
+			);
+		});
+	}
+});
+
+// ---------------------------------------------------------------------------
+// findUndeclaredImageLinks
+// ---------------------------------------------------------------------------
+
+describe("findUndeclaredImageLinks", () => {
+	const ASSETS = new Set(["pages/assets/diagram.svg", "pages/shot.png"]);
+
+	it("accepts relative links that resolve to an asset target", () => {
+		const content = [
+			"![Diagram](./assets/diagram.svg?w=1400&h=330)",
+			"![Shot](shot.png#top)",
+			'![Titled](assets/diagram.svg "A title")',
+			"![Angled](<./assets/diagram.svg>)",
+			'<img alt="d" src="./assets/diagram.svg" width="100">',
+		].join("\n");
+		assert.deepEqual(findUndeclaredImageLinks(content, "pages/overview.md", ASSETS), []);
+	});
+
+	it("resolves links against the page's directory", () => {
+		assert.deepEqual(
+			findUndeclaredImageLinks("![x](../shot.png)", "pages/nested/page.md", ASSETS),
+			[],
+		);
+		assert.deepEqual(findUndeclaredImageLinks("![x](shot.png)", "pages/nested/page.md", ASSETS), [
+			{ link: "shot.png", resolved: "pages/nested/shot.png" },
+		]);
+	});
+
+	it("reports undeclared Markdown and HTML images in document order", () => {
+		const content = [
+			"![one](./missing-one.png)",
+			"text",
+			"<IMG SRC='../outside.png'>",
+			"![two](img/missing%20two.png)",
+		].join("\n");
+		assert.deepEqual(findUndeclaredImageLinks(content, "pages/overview.md", ASSETS), [
+			{ link: "./missing-one.png", resolved: "pages/missing-one.png" },
+			{ link: "../outside.png", resolved: "outside.png" },
+			{ link: "img/missing%20two.png", resolved: "pages/img/missing two.png" },
+		]);
+	});
+
+	it("skips absolute URLs, root-relative paths, data URIs, and fragment-only links", () => {
+		const content = [
+			"![a](https://example.com/a.png)",
+			"![b](/images/documentation/b.png?w=10&h=10)",
+			"![c](data:image/png;base64,AAAA)",
+			"![d](#anchor)",
+			'<img src="//cdn.example.com/e.png">',
+		].join("\n");
+		assert.deepEqual(findUndeclaredImageLinks(content, "pages/overview.md", ASSETS), []);
+	});
+
+	it("ignores image syntax inside code spans and fenced code blocks", () => {
+		const content = [
+			"Use `![alt](path.png)` to embed an image.",
+			"",
+			"```markdown",
+			"![alt](fenced.png)",
+			"```",
+			"",
+			"~~~",
+			'<img src="tilde.png">',
+			"~~~",
+		].join("\n");
+		assert.deepEqual(findUndeclaredImageLinks(content, "pages/overview.md", ASSETS), []);
+	});
+
+	it("does not treat ordinary links as images", () => {
+		assert.deepEqual(
+			findUndeclaredImageLinks("[guide](./guide.png)", "pages/overview.md", ASSETS),
+			[],
+		);
 	});
 });

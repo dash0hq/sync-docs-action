@@ -447,3 +447,215 @@ coverage:
 		);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// run — assets
+// ---------------------------------------------------------------------------
+
+describe("run: assets", () => {
+	// Mirrors dash0-packages: the source root sits two levels below the repository root, and the
+	// assets live outside it.
+	const SOURCE_ROOT = "packaging/common";
+	const PAGE = `
+files:
+  - source: README.md
+    target: pages/overview.md
+    title: Overview
+    description: D
+`;
+
+	function setUpRepository(readme = "Hello.\n"): string {
+		fs.mkdirSync(path.join(workDir, ".git"));
+		write(`${SOURCE_ROOT}/README.md`, readme);
+		return path.join(workDir, SOURCE_ROOT);
+	}
+
+	function runWith(sourceRoot: string, yaml: string, log: (m: string) => void = () => {}): string {
+		const yamlPath = write("transformations.yaml", yaml);
+		const outDir = path.join(workDir, "out");
+		run(sourceRoot, yamlPath, outDir, { now: FIXED_NOW, log });
+		return outDir;
+	}
+
+	it("copies a file from outside the source root byte for byte", () => {
+		const sourceRoot = setUpRepository("![Diagram](./assets/diagram.svg?w=1400&h=330)\n");
+		const bytes = Buffer.from([0x3c, 0x73, 0x76, 0x67, 0x00, 0xff, 0x0d, 0x0a, 0x2d, 0x2d, 0x2d]);
+		fs.mkdirSync(path.join(workDir, "assets"));
+		fs.writeFileSync(path.join(workDir, "assets/diagram.svg"), bytes);
+
+		const logs: string[] = [];
+		const outDir = runWith(
+			sourceRoot,
+			PAGE +
+				"assets:\n  - source: ../../assets/diagram.svg\n    target: pages/assets/diagram.svg\n",
+			(m) => logs.push(m),
+		);
+
+		const copied = path.join(outDir, "pages/assets/diagram.svg");
+		assert.deepEqual(fs.readFileSync(copied), bytes);
+		assert.ok(logs.includes(`[../../assets/diagram.svg] copied asset to ${copied}`));
+	});
+
+	it("copies every file of a directory source, keeping the layout", () => {
+		const sourceRoot = setUpRepository();
+		write(`${SOURCE_ROOT}/images/a.png`, "a");
+		write(`${SOURCE_ROOT}/images/nested/b.png`, "b");
+
+		const outDir = runWith(
+			sourceRoot,
+			PAGE + "assets:\n  - source: images\n    target: pages/img\n",
+		);
+
+		assert.equal(fs.readFileSync(path.join(outDir, "pages/img/a.png"), "utf-8"), "a");
+		assert.equal(fs.readFileSync(path.join(outDir, "pages/img/nested/b.png"), "utf-8"), "b");
+	});
+
+	it("follows a symlink inside the repository", () => {
+		const sourceRoot = setUpRepository();
+		write("assets/real.png", "real");
+		fs.symlinkSync(path.join(workDir, "assets/real.png"), path.join(sourceRoot, "link.png"));
+
+		const outDir = runWith(sourceRoot, PAGE + "assets:\n  - source: link.png\n    target: p.png\n");
+
+		assert.equal(fs.readFileSync(path.join(outDir, "p.png"), "utf-8"), "real");
+	});
+
+	it("fails before writing anything when a source does not exist", () => {
+		const sourceRoot = setUpRepository();
+		assert.throws(
+			() => runWith(sourceRoot, PAGE + "assets:\n  - source: missing.png\n    target: m.png\n"),
+			/assets\[0\]: source missing\.png does not exist/,
+		);
+		assert.ok(!fs.existsSync(path.join(workDir, "out")));
+	});
+
+	it("fails when a source resolves outside the source repository", () => {
+		fs.mkdirSync(path.join(workDir, "repo/.git"), { recursive: true });
+		write("repo/README.md", "Hello.\n");
+		write("outside.png", "secret");
+		assert.throws(
+			() =>
+				runWith(
+					path.join(workDir, "repo"),
+					PAGE + "assets:\n  - source: ../outside.png\n    target: o.png\n",
+				),
+			/assets\[0\]: source \.\.\/outside\.png resolves to .*outside\.png, which is outside the source repository/,
+		);
+	});
+
+	it("fails when a symlink in a directory source escapes the repository", () => {
+		fs.mkdirSync(path.join(workDir, "repo/.git"), { recursive: true });
+		write("repo/README.md", "Hello.\n");
+		write("repo/images/ok.png", "ok");
+		write("outside.png", "secret");
+		fs.symlinkSync(path.join(workDir, "outside.png"), path.join(workDir, "repo/images/evil.png"));
+		assert.throws(
+			() =>
+				runWith(
+					path.join(workDir, "repo"),
+					PAGE + "assets:\n  - source: images\n    target: img\n",
+				),
+			/assets\[0\]: source images resolves to .*outside\.png, which is outside the source repository/,
+		);
+	});
+
+	it("uses the source root as the boundary when no repository is found", () => {
+		write("root/README.md", "Hello.\n");
+		write("sibling.png", "x");
+		assert.throws(
+			() =>
+				runWith(
+					path.join(workDir, "root"),
+					PAGE + "assets:\n  - source: ../sibling.png\n    target: s.png\n",
+				),
+			/outside the source repository at .*root/,
+		);
+	});
+
+	it("fails on an empty directory source", () => {
+		const sourceRoot = setUpRepository();
+		fs.mkdirSync(path.join(sourceRoot, "empty"));
+		assert.throws(
+			() => runWith(sourceRoot, PAGE + "assets:\n  - source: empty\n    target: e\n"),
+			/assets\[0\]: source directory empty contains no files/,
+		);
+	});
+
+	it("fails on a symlinked directory inside a directory source", () => {
+		const sourceRoot = setUpRepository();
+		write(`${SOURCE_ROOT}/images/a.png`, "a");
+		write("other/b.png", "b");
+		fs.symlinkSync(path.join(workDir, "other"), path.join(sourceRoot, "images/linked"));
+		assert.throws(
+			() => runWith(sourceRoot, PAGE + "assets:\n  - source: images\n    target: img\n"),
+			/symlinked directories are not supported/,
+		);
+	});
+
+	it("fails when an asset would overwrite a page", () => {
+		const sourceRoot = setUpRepository();
+		write(`${SOURCE_ROOT}/overview.md`, "x");
+		assert.throws(
+			() =>
+				runWith(
+					sourceRoot,
+					PAGE + "assets:\n  - source: overview.md\n    target: pages/./overview.md\n",
+				),
+			/asset overview\.md and files entry README\.md both write pages\/overview\.md/,
+		);
+	});
+
+	it("fails when two assets write the same file", () => {
+		const sourceRoot = setUpRepository();
+		write(`${SOURCE_ROOT}/a.png`, "a");
+		write(`${SOURCE_ROOT}/images/a.png`, "b");
+		assert.throws(
+			() =>
+				runWith(
+					sourceRoot,
+					PAGE +
+						"assets:\n" +
+						"  - source: a.png\n    target: img/a.png\n" +
+						"  - source: images\n    target: img\n",
+				),
+			/asset images and asset a\.png both write img\/a\.png/,
+		);
+	});
+
+	it("fails when a page links to an image that no asset ships", () => {
+		const sourceRoot = setUpRepository(
+			"![Missing](./missing.png)\n\n![Fine](https://example.com/x.png)\n",
+		);
+		assert.throws(
+			() => runWith(sourceRoot, PAGE),
+			/image check failed[^]*\[README\.md\] \.\/missing\.png \(resolves to pages\/missing\.png\)/,
+		);
+	});
+
+	it("checks image links after the transformations have rewritten them", () => {
+		const sourceRoot = setUpRepository("![Diagram](../../assets/diagram.svg)\n");
+		write("assets/diagram.svg", "<svg/>");
+		const outDir = runWith(
+			sourceRoot,
+			`
+files:
+  - source: README.md
+    target: pages/overview.md
+    title: Overview
+    description: D
+    transformations:
+      - type: replace-regex
+        find: '\\]\\(\\.\\./\\.\\./assets/'
+        replace: '](./assets/'
+assets:
+  - source: ../../assets/diagram.svg
+    target: pages/assets/diagram.svg
+`,
+		);
+		assert.match(
+			fs.readFileSync(path.join(outDir, "pages/overview.md"), "utf-8"),
+			/!\[Diagram\]\(\.\/assets\/diagram\.svg\)/,
+		);
+		assert.ok(fs.existsSync(path.join(outDir, "pages/assets/diagram.svg")));
+	});
+});

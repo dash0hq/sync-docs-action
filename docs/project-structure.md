@@ -22,7 +22,7 @@ sync-docs-action/
 
 ### `packages/transformation-engine/`
 
-- **What it does.** Applies transformations declared in a source repo's `transformations.yaml` to documentation files, applies automatic link rewrites (README → `overview`, `docs/…` → sibling, drop `.md`), prepends generated frontmatter, and writes the transformed files to an output directory.
+- **What it does.** Applies transformations declared in a source repo's `transformations.yaml` to documentation files, applies automatic link rewrites (README → `overview`, `docs/…` → sibling, drop `.md`), prepends generated frontmatter, and writes the transformed files to an output directory, along with the assets (images and other files) declared under `assets:`, copied unchanged.
 - **How it's used.** `action.yml` invokes `node packages/transformation-engine/src/apply-transformations.ts …` as a CLI.
 - **Runtime dependencies.** `yaml` — that's it. Keep the surface small; every dependency lengthens `pnpm install` on every action invocation.
 - **Not published.** `private: true`. It exists only to be executed from `action.yml`.

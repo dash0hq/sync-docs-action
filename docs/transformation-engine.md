@@ -9,7 +9,7 @@ The composite action invokes it via `node packages/transformation-engine/src/app
   Types, config parsing, individual transformation application, link rewrites, frontmatter generation, and the full per-file pipeline (`transformContent`).
   Every function is testable in isolation without touching the filesystem.
 - `src/apply-transformations.ts` — **CLI + I/O**.
-  Parses `argv`, reads the YAML, walks the source tree, invokes `transformContent`, writes the outputs, and (when configured) writes a generated `nav.json`.
+  Parses `argv`, reads the YAML, walks the source tree, invokes `transformContent`, writes the outputs, copies the declared assets, and (when configured) writes a generated `nav.json`.
 
 The split matters: it lets the pipeline be exercised end-to-end from tests without a filesystem, and it keeps I/O concerns in one place.
 
@@ -33,6 +33,9 @@ coverage:
     - "docs/*.md"
   ignore:
     - docs/internal-notes.md
+assets:
+  - source: docs/images/architecture.svg
+    target: dash0/miscellaneous/manage-as-code/images/architecture.svg
 ```
 
 - `common` — optional list applied to every file, in order, before file-specific ones.
@@ -51,6 +54,8 @@ coverage:
   When present, the run fails (before any transformation) if a file matching one of the `include` globs (resolved relative to the source root) neither appears as a `files[].source` nor is listed under `ignore`.
   Use it so a newly added docs page breaks CI instead of being silently skipped; `ignore` is the explicit, reviewable way to exclude a page from the sync.
   Without a `coverage` block, `files:` is pure opt-in and undeclared files are ignored without notice.
+- `assets` — optional list of images and other files copied unchanged next to the pages.
+  See [Assets](#assets) below.
 
 ### Transformation types
 
@@ -79,6 +84,58 @@ After the declared transformations run, the pipeline applies three rewrites in t
 Only **relative** links are affected.
 Absolute URLs (`https://…`) are untouched.
 These rewrites exist because the website serves docs pages under extensionless URLs and because the README typically becomes an `overview` page.
+
+## Assets
+
+The optional top-level `assets` block declares files that the pages need but that are not pages themselves, such as images and diagrams.
+The engine copies each one byte for byte into the output directory.
+It applies no transformations, link rewrites, or frontmatter to them.
+
+```yaml
+assets:
+  - source: ../../assets/package-relations.svg
+    target: linux-packages/assets/package-relations.svg
+  - source: docs/images
+    target: linux-packages/images
+```
+
+Fields:
+
+- `source` — a file or a directory, relative to the source root like `files[].source`.
+  Unlike `files[].source`, it may point outside the source root, for example when everything under the source root is packaged and the images are kept elsewhere.
+  It must stay inside the source repository's checkout: the closest ancestor of the source root that contains a `.git` entry.
+  Without such an ancestor, the source root itself is the boundary.
+  Symlinks are resolved before the check, so a symlink cannot smuggle a file in from outside the checkout.
+- `target` — relative to `target-directory`, like `files[].target`.
+  It must not be absolute and must not climb above `target-directory` with `..`.
+  For a directory source, `target` is the directory the files are copied into.
+
+A directory source copies every file below it and keeps the layout of its subdirectories.
+A symlink to a file inside the checkout is followed.
+A symlinked subdirectory or an empty directory fails the run.
+
+The engine resolves and checks every asset before it transforms any page, so the following errors fail dry runs too:
+
+- A `source` that does not exist.
+- A `source` that resolves outside the source repository.
+- A file that two outputs write: two assets, or an asset and a page or the `nav.json`.
+
+### Image link check
+
+After the transformations, the engine checks every image in every page.
+The check always runs, whether or not `transformations.yaml` declares an `assets` block.
+It looks at Markdown images (`![alt](path)`) and HTML `<img src="path">` tags.
+It skips images inside code spans and fenced code blocks.
+It resolves each relative link against the page's `target` directory and ignores any query or fragment, so `./assets/diagram.svg?w=1400&h=330` on `linux-packages/overview.md` resolves to `linux-packages/assets/diagram.svg`.
+If no asset copies a file to that path, the run fails and lists every such link with the path it resolves to.
+
+The check only covers relative links.
+Absolute URLs (`https://…`), root-relative paths (`/images/…`), and `data:` URIs are skipped, because the target site resolves them without the sync.
+To link to an image that already exists in the target repository, use a root-relative path.
+
+The engine does not rewrite image links to follow the assets.
+The source page usually links to the image where it sits in the source repository (`../../assets/diagram.svg`), so add a `replace-regex` transformation that points the link at the asset's target relative to the page (`./assets/diagram.svg`).
+The check runs on the transformed page, so it confirms that the rewritten link matches a declared asset.
 
 ## Frontmatter
 

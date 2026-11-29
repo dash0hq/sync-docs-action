@@ -3,7 +3,7 @@ name: dash0-sync-docs
 description: >-
   Wire up or debug a source repository's docs sync to the Dash0 website via the
   dash0hq/sync-docs-action composite action. Use when adding a sync-docs-to-website workflow,
-  authoring or editing a transformations.yaml (files/common/nav/coverage), configuring the
+  authoring or editing a transformations.yaml (files/common/nav/coverage/assets), configuring the
   dry-run vs full-sync modes, migrating a caller across action versions, or diagnosing a failing
   sync run (missing inputs, coverage failures, no-op PRs, PAT/token errors).
 ---
@@ -188,7 +188,13 @@ docs, and do not add frontmatter to the synced pages in the target repository: t
    skipped. Every file matching an `include` glob must appear as a `files[].source` or be listed under
    `ignore`.
 4. **Add a `nav:` block** only if the target section needs a generated `nav.json`.
-5. **Verify with Workflow C** after any edit.
+5. **Add an `assets:` entry for every image a page shows** with a relative link (requires v0.7.0 or
+   later). Each asset is copied unchanged; `source` is relative to `source-root` and may point outside
+   it, but not outside the repository checkout; `target` is relative to `target-directory`. A directory
+   `source` copies the whole folder. Then rewrite the image link in the page (a `replace-regex`) so it
+   points at the asset's `target` relative to the page, typically `./assets/<file>`. The run fails on a
+   relative image link that no asset ships, so a forgotten image breaks the dry run.
+6. **Verify with Workflow C** after any edit.
 
 For a flat sync with a `coverage:` guard, copy from
 [dash0-operator's `transformations.yaml`](https://github.com/dash0hq/dash0-operator/blob/main/.github/workflows/sync-docs/transformations.yaml).
@@ -208,6 +214,12 @@ coverage: # optional guard: every file matching include must be synced or ignore
   include:
     - docs/**/*.md
   ignore: [] # exact source-relative paths intentionally not synced
+
+assets: # optional: images and other files copied byte for byte next to the pages
+  - source: ../../assets/diagram.svg # relative to source-root; must stay inside the repository
+    target: <dir>/assets/diagram.svg # relative to target-directory
+  - source: docs/images # a directory copies every file below it
+    target: <dir>/images
 
 nav: # optional: emit a nav.json describing the page hierarchy
   target: <dir>/nav.json
@@ -356,6 +368,14 @@ Match the symptom, apply the fix, then re-verify with Workflow C.
   target-side input (commonly `target-directory`). Supply it, or run with `dry-run: true`.
 - **Coverage failure** (`coverage check failed — the following files match coverage.include but have no
 'files:' entry`) — add a `files:` entry for the listed file, or list it under `coverage.ignore`.
+- **`image check failed — the following image links point at files that no 'assets:' entry copies`** —
+  a page links to an image with a relative path that no asset ships. Add an `assets:` entry whose
+  `target` matches the listed resolved path, or fix the link. Use a root-relative `/images/...` path for
+  an image that already lives in the target repository.
+- **`assets[N]: source ... does not exist`** or **`... is outside the source repository`** — the asset
+  moved, or its `source` climbs above the repository checkout. Paths are relative to `source-root`.
+- **`... both write <path> in the target directory`** — two assets, or an asset and a page, have the
+  same output path. Change one `target`.
 - **`replace-regex` matched zero times** — the source text changed (drift). Fix the `find`, or set
   `required: false` if a no-op is acceptable.
 - **"documentation is already up to date, nothing to do"** — not an error. The action diffs the target

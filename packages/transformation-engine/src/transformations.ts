@@ -8,6 +8,8 @@
  * lives in `apply-transformations.ts`.
  */
 
+import * as posixPath from "node:path/posix";
+
 import { parse as parseYaml, stringify as yamlStringify } from "yaml";
 
 // ---------------------------------------------------------------------------
@@ -104,11 +106,25 @@ export interface CoverageConfig {
 	ignore: string[];
 }
 
+export interface AssetEntry {
+	/**
+	 * Path of a file or directory, relative to the source root. Unlike `files[].source`, it may point
+	 * outside the source root, as long as it stays inside the source repository's checkout.
+	 */
+	source: string;
+	/**
+	 * Path relative to `target-directory`, normalised to `/`-separated form without `.` segments.
+	 * For a directory source, the directory its files are copied into.
+	 */
+	target: string;
+}
+
 export interface Config {
 	common: Transformation[];
 	files: FileEntry[];
 	nav?: NavConfig;
 	coverage?: CoverageConfig;
+	assets?: AssetEntry[];
 }
 
 export interface Placeholders {
@@ -151,13 +167,44 @@ export function parseConfig(yamlText: string): Config {
 
 	const nav = validateNavConfig(obj["nav"]);
 	const coverage = validateCoverageConfig(obj["coverage"]);
+	const assets = validateAssets(obj["assets"]);
 
 	return {
 		common,
 		files,
 		...(nav !== undefined ? { nav } : {}),
 		...(coverage !== undefined ? { coverage } : {}),
+		...(assets !== undefined ? { assets } : {}),
 	};
+}
+
+function validateAssets(raw: unknown): AssetEntry[] | undefined {
+	if (raw === undefined) return undefined;
+	if (!Array.isArray(raw) || raw.length === 0) {
+		throw new Error("'assets' in transformations.yaml must be a non-empty list of asset entries");
+	}
+	return raw.map((entry, i) => validateAssetEntry(entry, `assets[${i}]`));
+}
+
+function validateAssetEntry(raw: unknown, path: string): AssetEntry {
+	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+		throw new Error(`${path}: asset entry must be a mapping`);
+	}
+	const obj = raw as Record<string, unknown>;
+	const source = requireString(obj, "source", path);
+	const targetRaw = requireString(obj, "target", path);
+	const target = posixPath.normalize(targetRaw);
+	if (
+		posixPath.isAbsolute(target) ||
+		target === "." ||
+		target === ".." ||
+		target.startsWith("../")
+	) {
+		throw new Error(
+			`${path}.target must be a relative path below target-directory, got ${JSON.stringify(targetRaw)}`,
+		);
+	}
+	return { source, target: target.replace(/\/$/, "") };
 }
 
 function validateCoverageConfig(raw: unknown): CoverageConfig | undefined {
@@ -369,6 +416,67 @@ export function findUnmappedDocs(candidates: string[], config: Config): string[]
 		covered.add(ignored);
 	}
 	return candidates.filter((candidate) => !covered.has(candidate)).sort();
+}
+
+// ---------------------------------------------------------------------------
+// Image links
+// ---------------------------------------------------------------------------
+
+const FENCED_CODE_PATTERN = /^ {0,3}(`{3,}|~{3,})[^]*?^ {0,3}\1/gm;
+const INLINE_CODE_PATTERN = /`[^`\n]*`/g;
+const MARKDOWN_IMAGE_PATTERN = /!\[[^\]]*\]\(\s*<?([^)\s>]+)>?[^)]*\)/g;
+const HTML_IMAGE_PATTERN = /<img\b[^>]*?\bsrc\s*=\s*["']([^"']+)["']/gi;
+const NON_RELATIVE_LINK_PATTERN = /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i;
+
+export interface UndeclaredImageLink {
+	/** The link as written in the transformed document. */
+	link: string;
+	/** Where the link points, relative to `target-directory`. */
+	resolved: string;
+}
+
+/**
+ * Return the relative image links in a transformed document that point at no file an `assets:`
+ * entry ships, in document order.
+ *
+ * Both Markdown images (`![alt](path)`) and HTML `<img src="path">` tags are checked; links inside
+ * code spans and fenced code blocks are not. Absolute URLs, root-relative paths (`/images/…`), and
+ * fragment-only links are skipped, because the target site resolves them without the sync. Each
+ * remaining link is resolved against the directory of `pageTarget`, ignoring any query or fragment,
+ * and compared with `assetTargets`: the `/`-separated, target-directory-relative paths of every file
+ * the assets copy. Such a link would render as a broken image on the target site.
+ */
+export function findUndeclaredImageLinks(
+	content: string,
+	pageTarget: string,
+	assetTargets: ReadonlySet<string>,
+): UndeclaredImageLink[] {
+	const prose = content.replace(FENCED_CODE_PATTERN, "").replace(INLINE_CODE_PATTERN, "");
+	const links = [
+		...[...prose.matchAll(MARKDOWN_IMAGE_PATTERN)].map((m) => ({ index: m.index, link: m[1] })),
+		...[...prose.matchAll(HTML_IMAGE_PATTERN)].map((m) => ({ index: m.index, link: m[1] })),
+	].sort((a, b) => a.index - b.index);
+
+	const undeclared: UndeclaredImageLink[] = [];
+	for (const { link } of links) {
+		if (link === undefined || NON_RELATIVE_LINK_PATTERN.test(link)) continue;
+		const linkPath = safeDecodeUri(link.replace(/[?#].*$/, ""));
+		const resolved = posixPath.normalize(
+			posixPath.join(posixPath.dirname(posixPath.normalize(pageTarget)), linkPath),
+		);
+		if (!assetTargets.has(resolved)) {
+			undeclared.push({ link, resolved });
+		}
+	}
+	return undeclared;
+}
+
+function safeDecodeUri(value: string): string {
+	try {
+		return decodeURI(value);
+	} catch {
+		return value;
+	}
 }
 
 // ---------------------------------------------------------------------------

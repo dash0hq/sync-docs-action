@@ -15,32 +15,33 @@ The composite exposes the following inputs.
 Their names and defaults are effectively public API for every source repository that consumes the action.
 See `action.yml` itself for the current descriptions; the summary here is the contract:
 
-| Input                  | Required         | Default                                            | Purpose                                                                                                                                                                  |
-| ---------------------- | ---------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `source-root`          | no               | `.`                                                | Directory containing the source docs, relative to the caller workspace                                                                                                   |
-| `transformations-file` | no               | `.github/workflows/sync-docs/transformations.yaml` | Path (relative to `source-root`) to the transformation declarations                                                                                                      |
-| `dry-run`              | no               | `"false"`                                          | When `"true"`, stop after the transformation step (including the coverage check): no target checkout, no copy, no commit, no PR. See "Dry runs" below.                   |
-| `target-repository`    | unless `dry-run` | —                                                  | The docs repo to push to. Supply from a caller-side secret or variable — see "Why the target inputs have no defaults" below.                                             |
-| `target-directory`     | unless `dry-run` | —                                                  | Sub-tree inside the target repo where transformed files are written. `target:` values in `transformations.yaml` are resolved **relative to this directory** — see below. |
-| `target-github-token`  | unless `dry-run` | —                                                  | Fine-grained PAT with `contents:write` + `pull-requests:write` on the target repo                                                                                        |
-| `target-base-branch`   | no               | `main`                                             | Branch the PR is opened against                                                                                                                                          |
-| `pr-branch`            | unless `dry-run` | —                                                  | Branch name used for the sync PR                                                                                                                                         |
-| `pr-title`             | unless `dry-run` | —                                                  | PR title                                                                                                                                                                 |
-| `pr-body`              | unless `dry-run` | —                                                  | PR body                                                                                                                                                                  |
-| `pr-reviewers`         | no               | —                                                  | Comma-separated handles requested as reviewers on a newly opened PR (no effect on updates to an existing open PR)                                                        |
-| `pr-assignees`         | no               | —                                                  | Comma-separated handles assigned to a newly opened PR (no effect on updates to an existing open PR)                                                                      |
-| `commit-message`       | no               | value of `pr-title`                                | Commit message when the sync produces changes                                                                                                                            |
+| Input                  | Required         | Default                                            | Purpose                                                                                                                                                                        |
+| ---------------------- | ---------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `source-root`          | no               | `.`                                                | Directory containing the source docs, relative to the caller workspace                                                                                                         |
+| `transformations-file` | no               | `.github/workflows/sync-docs/transformations.yaml` | Path (relative to `source-root`) to the transformation declarations                                                                                                            |
+| `dry-run`              | no               | `"false"`                                          | When `"true"`, stop after the transformation step (including the coverage, asset, and image link checks): no target checkout, no copy, no commit, no PR. See "Dry runs" below. |
+| `target-repository`    | unless `dry-run` | —                                                  | The docs repo to push to. Supply from a caller-side secret or variable — see "Why the target inputs have no defaults" below.                                                   |
+| `target-directory`     | unless `dry-run` | —                                                  | Sub-tree inside the target repo where transformed files are written. `target:` values in `transformations.yaml` are resolved **relative to this directory** — see below.       |
+| `target-github-token`  | unless `dry-run` | —                                                  | Fine-grained PAT with `contents:write` + `pull-requests:write` on the target repo                                                                                              |
+| `target-base-branch`   | no               | `main`                                             | Branch the PR is opened against                                                                                                                                                |
+| `pr-branch`            | unless `dry-run` | —                                                  | Branch name used for the sync PR                                                                                                                                               |
+| `pr-title`             | unless `dry-run` | —                                                  | PR title                                                                                                                                                                       |
+| `pr-body`              | unless `dry-run` | —                                                  | PR body                                                                                                                                                                        |
+| `pr-reviewers`         | no               | —                                                  | Comma-separated handles requested as reviewers on a newly opened PR (no effect on updates to an existing open PR)                                                              |
+| `pr-assignees`         | no               | —                                                  | Comma-separated handles assigned to a newly opened PR (no effect on updates to an existing open PR)                                                                            |
+| `commit-message`       | no               | value of `pr-title`                                | Commit message when the sync produces changes                                                                                                                                  |
 
 GitHub does not enforce `required:` metadata for composite actions at runtime.
 A `validate inputs` step at the top of the action therefore fails fast, with a message naming every missing input, when a non-dry run is missing target coordinates or PR metadata.
 
 ## Dry runs
 
-`dry-run: "true"` runs setup and the transformation engine (including the `coverage:` check when the caller's `transformations.yaml` declares one) and then stops.
+`dry-run: "true"` runs setup and the transformation engine and then stops.
+The engine still runs every check: the `coverage:` check when the caller's `transformations.yaml` declares one, the `assets:` checks (missing sources, sources outside the repository, colliding targets), and the image link check.
 Nothing is checked out, copied, committed, or opened.
 
 This exists for early drift detection.
-Callers run the action with `dry-run: "true"` on regular CI builds (pull requests, pushes to `main`) so that a `required` transformation that no longer matches, or a new docs page missing from `files:`, breaks the build at the moment the drift is introduced — not weeks later on the next release-triggered sync.
+Callers run the action with `dry-run: "true"` on regular CI builds (pull requests, pushes to `main`) so that a `required` transformation that no longer matches, a new docs page missing from `files:`, or a moved image breaks the build at the moment the drift is introduced — not weeks later on the next release-triggered sync.
 Because dry runs never touch the target repository, they need no token and work in contexts where secrets are unavailable.
 
 ## Why the target inputs have no defaults
@@ -79,6 +80,10 @@ Common mistakes:
 The scope invariant the composite enforces: after writing, `git add` is scoped to `<target-directory>` and nothing else in the target repository is staged.
 This is how the "the sync only affects paths under `target-directory`" property is preserved even if a caller's `target:` value accidentally escapes the intended sub-tree.
 
+The same composition applies to `assets:` entries in `transformations.yaml`.
+The engine copies each asset into the same output directory as the pages, so the copy and staging steps below handle assets without any asset-specific shell logic.
+The engine also rejects an asset `target` that is absolute or climbs above `target-directory` with `..`, before any file is written.
+
 ## Recommended caller-side secret naming
 
 The action's `target-github-token` input is generic; callers decide what to name the underlying secret in their own repository.
@@ -112,9 +117,9 @@ Using the same name across every caller makes it obvious to a reader which secre
 2. **Set up Node.js** from `.nvmrc`.
 3. **Set up pnpm** from the repo root's `package.json` `packageManager` field.
 4. **`pnpm install --frozen-lockfile`** in the action's own directory (`${{ github.action_path }}`).
-5. **Run the transformer** with the caller's `source-root`, `transformations-file`, and a scratch `${RUNNER_TEMP}/transformed-docs` output directory. This includes the `coverage:` check when declared. **Dry runs stop here.**
+5. **Run the transformer** with the caller's `source-root`, `transformations-file`, and a scratch `${RUNNER_TEMP}/transformed-docs` output directory. This includes the `coverage:` check when declared, copying and checking the declared `assets:`, and the image link check. **Dry runs stop here.**
 6. **Check out the target repository** at `target-base-branch` into `.sync-docs-target-repository/` (uses the caller-supplied token).
-7. **Copy the transformed files** into `<target-directory>` in the checked-out target repo.
+7. **Copy the transformed files and assets** into `<target-directory>` in the checked-out target repo.
 8. **Create or update the sync PR:**
    - Configure `github-actions[bot]` as the git author.
    - Stage every change under `<target-directory>`.
